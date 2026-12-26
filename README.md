@@ -1,68 +1,58 @@
-# LinuxChat
+# LinuxChat 3.0.2
 
-Linux 程序设计课程综合项目：基于 TCP 的多人聊天室。
+LinuxChat 使用 C 编写 Linux 服务端和终端客户端，使用 Qt Widgets 编写桌面客户端。用户可以群聊、私聊、查询在线成员、查看统计、搜索及导出本次会话，并下载项目说明。
 
-- 姓名：罗锦旺
-- 学号：924117720113
-- 服务器账号：c60
-- 运行环境：Linux（Ubuntu 20.04+），gcc，pthread
+## 模块分工
 
-## 项目结构
+| 文件 | 职责 |
+|---|---|
+| server.c、protocol.h | TCP 连接、epoll 事件、私聊路由、心跳和 sendfile |
+| thread_pool.c、thread_pool.h | 四个工作线程，通过互斥锁和条件变量调度任务 |
+| client.c | Linux 终端收发 |
+| qt_client.cpp、qt_client.pro | Qt 6 异步通信和图形界面 |
+| prefork_server.c、pool_demo.c | 独立的预派生进程池与同步 TCP 连接池实验 |
+| mq_demo.c | 独立的 System V 消息队列收发与清理 |
+| Makefile、test.sh | Linux 编译和集成测试 |
 
-```text
-LinuxChat/
-├── server.c        服务端：epoll 事件循环 + 线程池派发消息
-├── client.c        客户端：select 同时监听键盘和服务器消息
-├── thread_pool.c   线程池实现：互斥锁 + 条件变量
-├── thread_pool.h   线程池接口
-├── protocol.h      公共宏：端口 8888、昵称长度、心跳与超时时间
-├── Makefile
-├── README.md
-└── .gitignore
-```
+## 快速开始
 
-## 已实现
+在 Linux 项目根目录运行，依赖 GCC、Make、Bash、timeout 和 /proc。
 
-- TCP 服务端和客户端
-- `epoll` 多连接事件循环
-- 4 线程线程池（`thread_pool.c`：互斥锁 + 条件变量）
-- 互斥锁保护在线用户表、日志文件；`send_all` 广播
-- 用户昵称、加入和离开广播
-- `/who` 在线列表
-- `/ping` → `/pong` 心跳，客户端每 30 秒自动发送
-- 120 秒无活动连接清理
-- `/sendfile 文件名` 使用 `sendfile` 零拷贝发送文件（路径相对服务器启动目录）
-- `chat.log` 运行日志
-- `/quit` 主动退出，服务器回复 `bye` 并广播离开
-
-## 编译运行
-
-```bash
-make
+~~~bash
+bash test.sh
 ./server 8888
+~~~
+
+测试会重新编译，在临时目录启动服务。看到 ALL TESTS PASSED 后再开始演示。另开终端，在同一目录运行以下命令并输入昵称。
+
+~~~bash
 ./client 127.0.0.1 8888
-```
+~~~
 
-客户端先输入昵称。聊天命令：
+服务仅监听本机。Windows 用户可以在有访问权限的环境下使用 SSH 转发，将本地 18888 转到远端 127.0.0.1:8888。在 Qt Creator 中打开 qt_client.pro，选用 Qt 6 MinGW 64-bit，运行后连接 127.0.0.1:18888。详见 [Qt 使用说明](QT客户端说明.md)。
 
-```text
-/who
-/ping
-/sendfile README.md
-/quit
-```
+| 操作 | 效果 |
+|---|---|
+| /who、/stats、/ping | 查询成员、服务统计、心跳 |
+| /msg Bob 你好 | 只向 Bob 发送这一条消息 |
+| /sendfile README.md | 请求服务启动目录中的 README.md |
+| /quit | 离开聊天室 |
 
-## 使用说明
+## 同步 TCP 连接池
+窗口一运行 ./prefork_server 9999，窗口二运行 ./pool_demo 9999。
+观察同一 fd 多次使用，两个槽位合计 24 次，success=24/24。waits 统计等待次数，受调度影响。
+窗口一按 Ctrl+C，检查 prefork shutdown cleanly。工作进程阻塞读或 accept 时由父进程用 SIGTERM 终止并回收。
+该模块与聊天室独立，连接池复用测试服务的 TCP 连接，不缓存聊天用户。mq_demo 也是独立演示。
 
-- 自己发的普通消息不会回显给自己，只有其他在线用户能看到；用两个客户端互测。
-- `/sendfile README.md` 里的路径是相对**服务器进程的工作目录**（启动 server 时所在的 `~/LinuxChat`）。
-- 客户端每 30 秒自动发一次 `/ping`，所以终端里会周期性多出一行 `/pong`，属正常现象。
-- 直接关闭客户端窗口，服务器会广播 `[server] 昵称 left`；服务器本身继续运行。
+## 自查证据
+4 同步 connect/read；5 Qt readyRead 信号槽；6 两条持久 TCP 连接；11 Qt Widgets；
+13 acquire 条件等待及 release_slot 唤醒；14 互斥锁保护 busy 和计数；3、10、17 查看预派生的三个子进程。
+录制实际输出后填写时间点。未提供 TLS、通用文件下载。适用于课程小规模演示。
 
-## 演示建议
+## 私聊与检索
+服务端和 Qt 一起更新。双击右栏成员，在 /msg Bob 后输入正文，回车只私聊一次。下一条普通消息仍发到公共频道。
+DM-OK 表示服务器已写入对方套接字，不代表已读。昵称区分大小写，不能重复，没有身份认证或端到端加密。私聊不写入 chat.log。
+搜索框按回车逐条匹配当前会话。手动重新登录清空窗口。旧版服务端不支持私聊，终端客户端请勿向旧版发送 /msg。
+在新目录执行 sh test.sh 验证分段私聊、第三方隔离及日志排除。脚本需要 Bash、timeout 和 Linux /proc。
 
-打开三个终端：第一个跑 `./server 8888`，后两个跑 `./client 127.0.0.1 8888`，依次展示两个客户端互聊、`/who`、`/ping`、`/sendfile README.md`、`/quit`、`chat.log` 和进程清理。
-
-## 仍未实现
-
-数据库连接池、TLS 加密、System V 消息队列、`prefork`。这些功能可以作为加分扩展，但不能把“未实现”填成“达成”。
+Qt 3.0 增加成员头像、会话导出和中文统计。沿用 2.2.1 Linux 端与 Bash 测试脚本。

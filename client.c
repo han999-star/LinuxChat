@@ -1,9 +1,8 @@
 /*
  * LinuxChat 客户端
- * 姓名：罗锦旺    学号：924117720113    账号：c60
  *
  * 用法：./client <服务器IP> <端口>，先输入昵称，再输入聊天内容或命令：
- *   /who  /ping  /sendfile 路径  /quit
+ *   /who  /stats  /ping  /sendfile 路径  /quit
  */
 #include <stdio.h>
 #include <stdlib.h>

@@ -1,9 +1,9 @@
+#include <sys/time.h>
 /*
  * LinuxChat 服务端
- * 姓名：罗锦旺    学号：924117720113    账号：c60
  *
  * 功能：epoll 管理连接 + 4 线程线程池处理消息
- *       支持 /who /ping /sendfile 路径 /quit，聊天的加入/离开广播与 chat.log 日志
+ *       支持 /who /stats /ping /sendfile 路径 /quit，聊天的加入/离开广播与 chat.log 日志
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +16,7 @@
 #include <sys/socket.h>
 #include <sys/epoll.h>
 #include <sys/sendfile.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include "thread_pool.h"
 #include "protocol.h"
@@ -33,6 +34,9 @@ static struct user users[MAX_CLIENTS];
 static pthread_mutex_t users_lock = PTHREAD_MUTEX_INITIALIZER;
 static FILE *logfp;
 static pthread_mutex_t log_lock = PTHREAD_MUTEX_INITIALIZER;
+static time_t started_at;
+static long msgs_total;
+static pthread_mutex_t stats_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* 线程安全地写一行日志到 chat.log（每行开头是 unix 时间戳） */
 static void logline(const char *s)
@@ -52,6 +56,33 @@ static void send_all(const char *s, int except)
     for (int i = 0; i < MAX_CLIENTS; i++)
         if (users[i].fd > 0 && users[i].fd != except)
             send(users[i].fd, s, strlen(s), MSG_NOSIGNAL);
+    pthread_mutex_unlock(&users_lock);
+}
+
+/* 在事件循环中按完整行路由，不把私信交给广播任务。 */
+static void direct_message(int from,char *line)
+{
+    char output[MAX_TEXT+2*MAX_NAME+32];
+    const char *err="DM-ERROR unavailable\n";
+    char *target=line+5;
+    char *body=strchr(target,' ');
+    if(body) *body++=0;
+    pthread_mutex_lock(&users_lock);
+    users[from].last_seen=time(NULL);
+    int delivered=0;
+    if(body && *body && *target && users[from].fd){
+        for(int i=0;i<MAX_CLIENTS;i++){
+            if(!users[i].fd || i==from || strcmp(users[i].name,target)) continue;
+            int n=snprintf(output,sizeof output,"DM-FROM %s %s\n",users[from].name,body);
+            if(send(i,output,n,MSG_NOSIGNAL)==n){
+                n=snprintf(output,sizeof output,"DM-OK %s %s\n",target,body);
+                send(from,output,n,MSG_NOSIGNAL);
+                delivered=1;
+            }
+            break;
+        }
+    }
+    if(!delivered) send(from,err,strlen(err),MSG_NOSIGNAL);
     pthread_mutex_unlock(&users_lock);
 }
 
@@ -91,13 +122,26 @@ static void job(void *arg)
         pthread_mutex_unlock(&users_lock);
         strncat(list, "\n", sizeof(list) - strlen(list) - 1);
         send(p->from, list, strlen(list), 0);
+    } else if (!strncmp(p->data, "/stats", 6)) {
+        int online = 0;
+        pthread_mutex_lock(&users_lock);
+        for (int i = 0; i < MAX_CLIENTS; i++)
+            if (users[i].fd > 0) online++;
+        pthread_mutex_unlock(&users_lock);
+        pthread_mutex_lock(&stats_lock);
+        long msgs = msgs_total;
+        pthread_mutex_unlock(&stats_lock);
+        char line[128];
+        snprintf(line, sizeof line, "stats: online=%d messages=%ld uptime=%lds\n",
+                 online, msgs, (long)(time(0) - started_at));
+        send(p->from, line, strlen(line), 0);
     } else if (!strncmp(p->data, "/sendfile ", 10)) {
         /* 去掉客户端输入末尾的 \r\n，否则 open 会带上换行符导致失败 */
         char path[256];
         snprintf(path, sizeof path, "%.*s", p->n - 10, p->data + 10);
         path[strcspn(path, "\r\n")] = 0;
 
-        int fd = open(path, O_RDONLY);
+        int fd = strcmp(path, "README.md") ? -1 : open("README.md", O_RDONLY | O_NOFOLLOW);
         if (fd < 0) {
             send(p->from, "file open failed\n", strlen("file open failed\n"), 0);
         } else {
@@ -117,6 +161,9 @@ static void job(void *arg)
         snprintf(out, sizeof out, "[%s] %.*s", name, p->n, p->data);
         send_all(out, p->from);
         logline(out);
+        pthread_mutex_lock(&stats_lock);
+        msgs_total++;
+        pthread_mutex_unlock(&stats_lock);
     }
     free(p);
 }
@@ -137,9 +184,14 @@ static void remove_user(int fd)
     logline(m);
 }
 
+static char partial[MAX_CLIENTS][MAX_TEXT];
+static int used[MAX_CLIENTS];
+
 int main(int argc, char **argv)
 {
     int port = argc > 1 ? atoi(argv[1]) : CHAT_PORT;
+    started_at = time(0);
+    signal(SIGPIPE, SIG_IGN);
     logfp = fopen("chat.log", "a");
 
     int s = socket(AF_INET, SOCK_STREAM, 0);
@@ -147,7 +199,7 @@ int main(int argc, char **argv)
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
     struct sockaddr_in a = {
         .sin_family = AF_INET,
-        .sin_addr.s_addr = htonl(INADDR_ANY),
+        .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
         .sin_port = htons(port)
     };
     if (bind(s, (void *)&a, sizeof a) || listen(s, 32)) {
@@ -174,20 +226,36 @@ int main(int argc, char **argv)
             int fd = ev[i].data.fd;
             if (fd == s) {
                 int c = accept(s, 0, 0);
+                if(c<0) continue;
                 if (c >= MAX_CLIENTS) {
                     close(c);
                     continue;
                 }
                 char name[MAX_NAME];
-                int r = recv(c, name, sizeof name - 1, 0);
-                if (r <= 0) {
-                    close(c);
-                    continue;
+                struct timeval timeout={5,0};
+                setsockopt(c,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof timeout);
+                setsockopt(c,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof timeout);
+                int len=0;
+                char ch=0;
+                while(len<MAX_NAME-1 && recv(c,&ch,1,0)==1 && ch!='\n'){
+                    if(ch=='\r') continue;
+                    if((unsigned char)ch<=32) break;
+                    name[len++]=ch;
                 }
-                name[r] = 0;
-                name[strcspn(name, "\r\n")] = 0;
-
+                name[len]=0;
+                if(!len || ch!='\n' || !strcmp(name,"server")){
+                    close(c); continue;
+                }
                 pthread_mutex_lock(&users_lock);
+                int duplicate=0;
+                for(int k=0;k<MAX_CLIENTS;k++)
+                    if(users[k].fd && !strcmp(users[k].name,name)){duplicate=1;break;}
+                if(duplicate){
+                    pthread_mutex_unlock(&users_lock);
+                    dprintf(c,"Nickname already in use\n");
+                    close(c); continue;
+                }
+                used[c]=0;
                 users[c].fd = c;
                 users[c].last_seen = time(0);
                 snprintf(users[c].name, sizeof users[c].name, "%s", name[0] ? name : "guest");
@@ -199,7 +267,7 @@ int main(int argc, char **argv)
                 e.data.fd = c;
                 epoll_ctl(ep, EPOLL_CTL_ADD, c, &e);
 
-                const char *cmds = "commands: /who /ping /sendfile path /quit\n";
+                const char *cmds = "commands: /who /msg /stats /ping /sendfile path /quit\n";
                 send(c, cmds, strlen(cmds), 0);
                 send_all(joined, c);
                 logline(joined);
@@ -212,13 +280,28 @@ int main(int argc, char **argv)
                     close(fd);
                     continue;
                 }
-                b[r] = 0;
-                struct task *p = calloc(1, sizeof *p);
-                if (!p) continue;
-                p->from = fd;
-                p->n = r;
-                memcpy(p->data, b, r);
-                pool_submit(&pool, job, p);
+                for(int k=0;k<r;k++){
+                    if(!b[k] || used[fd]>=MAX_TEXT-2){
+                        shutdown(fd,SHUT_RDWR); break;
+                    }
+                    if(b[k]=='\r') continue;
+                    if(b[k]!='\n'){partial[fd][used[fd]++]=b[k];continue;}
+                    int len=used[fd];
+                    used[fd]=0;
+                    char *line=partial[fd];
+                    line[len]=0;
+                    if(!len) continue;
+                    if(!strncmp(line,"/msg ",5)){direct_message(fd,line);continue;}
+                    if(!strncmp(line,"/msg",4)){dprintf(fd,"DM-ERROR syntax\n");continue;}
+                    struct task *p=calloc(1,sizeof *p);
+                    if(!p) continue;
+                    p->from=fd;
+                    p->n=len+1;
+                    memcpy(p->data,line,len);
+                    p->data[len]='\n';
+                    if(pool_submit(&pool,job,p)) free(p);
+                }
+
             }
         }
 

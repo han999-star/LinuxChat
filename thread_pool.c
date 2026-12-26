@@ -1,4 +1,4 @@
-/* 线程池实现：互斥锁 + 条件变量 —— 姓名：罗锦旺  学号：924117720113  账号：c60 */
+/* 线程池实现：互斥锁 + 条件变量 */
 #include "thread_pool.h"
 #include <stdlib.h>
 static void *worker(void *v){thread_pool_t *p=v;for(;;){pthread_mutex_lock(&p->mutex);while(!p->head&&!p->stopping)pthread_cond_wait(&p->has_jobs,&p->mutex);if(p->stopping&&!p->head){pthread_mutex_unlock(&p->mutex);return 0;}job_t *j=p->head;p->head=j->next;if(!p->head)p->tail=0;pthread_mutex_unlock(&p->mutex);j->fn(j->arg);free(j);}}

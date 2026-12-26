@@ -1,4 +1,4 @@
-/* 线程池接口 —— 姓名：罗锦旺  学号：924117720113  账号：c60 */
+/* 线程池接口 */
 #ifndef THREAD_POOL_H
 #define THREAD_POOL_H
 #include <pthread.h>

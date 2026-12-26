@@ -2,3 +2,14 @@ server
 client
 *.o
 *.log
+
+/pool_demo
+/prefork_server
+/mq_demo
+
+/build/
+/.qtcreator/
+*.pro.user*
+*.exe
+*.zip
+chat.txt

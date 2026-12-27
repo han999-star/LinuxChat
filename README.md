@@ -38,6 +38,18 @@ bash test.sh
 | /sendfile README.md | 请求服务启动目录中的 README.md |
 | /quit | 离开聊天室 |
 
+### Windows Qt 连接与统计刷新
+
+先在 Linux 启动 `./server 8888`。如果尚未配置 SSH 本地转发，在 PowerShell 中将以下示例的用户名、主机和 SSH 端口替换为实际值。
+
+```powershell
+ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L 127.0.0.1:18888:127.0.0.1:8888 -p 22 user@host
+```
+
+保持转发会话在线。Qt 连接 `127.0.0.1:18888`，登录后发送 `/ping`，收到 `/pong` 即可确认服务响应。若一直显示“连接中”，用 `Get-NetTCPConnection -LocalPort 18888 -State Listen` 检查本地监听，再核对 Linux 服务是否仍在运行。
+
+Qt 登录后每秒尝试刷新侧栏统计，下载文件或有待发送数据时跳过本次刷新，断开连接后停止计时。聊天区中的 `/stats` 回复保留查询当时的数值，因此运行时间可能与侧栏不同。
+
 ## 同步 TCP 连接池
 窗口一运行 ./prefork_server 9999，窗口二运行 ./pool_demo 9999。
 观察同一 fd 多次使用，两个槽位合计 24 次，success=24/24。waits 统计等待次数，受调度影响。

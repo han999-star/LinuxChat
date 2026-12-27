@@ -26,6 +26,10 @@
 class ChatWindow : public QWidget {
     Q_OBJECT
 public:
+    ~ChatWindow() override {
+        socket->disconnect(this);
+        socket->abort();
+    }
     ChatWindow() {
         setWindowTitle("LinuxChat Qt 客户端"); resize(1060, 720);
         setStyleSheet(R"(
@@ -132,6 +136,11 @@ public:
             messages->append("[错误] 未收到 LinuxChat 欢迎消息，请检查 SSH 转发和服务端");
             socket->abort();
         });
+        connect(&statsTimer, &QTimer::timeout, this, [this]{
+            if (ready && destination.isEmpty() && socket->bytesToWrite()==0
+                && socket->state()==QAbstractSocket::ConnectedState)
+                socket->write("/stats\n");
+        });
         connect(&heartbeat, &QTimer::timeout, this, [this]{
             if (ready) socket->write("/ping\n");
         });
@@ -139,7 +148,7 @@ public:
             bool idle = state == QAbstractSocket::UnconnectedState;
             connectButton->setEnabled(idle);
             if (idle) {
-                deadline.stop(); heartbeat.stop(); pending.clear(); ready=false;
+                deadline.stop(); heartbeat.stop(); statsTimer.stop(); pending.clear(); ready=false;
                 transfer.stop(); destination.clear(); payload.clear(); remaining=-1;
                 if (resume && attempts<3) {
                     retry.start(1000 << attempts++);
@@ -286,7 +295,7 @@ private slots:
                 ready=true; resume=true; attempts=0; pages->setCurrentIndex(1); deadline.stop(); heartbeat.start(30000);
                 status->setText("已连接"); sendButton->setEnabled(true);
                 input->setFocus(); refresh();
-                QTimer::singleShot(650,this,[this]{if(ready && destination.isEmpty())socket->write("/stats\n");});
+                statsTimer.start(1000);
                 continue;
             }
             if(line.startsWith("FILE ")){
@@ -338,7 +347,7 @@ private:
     QString destination;
     QByteArray payload;
     qint64 remaining=-1;
-    QTimer deadline, heartbeat; bool ready=false;
+    QTimer deadline, heartbeat, statsTimer; bool ready=false;
     QTcpSocket *socket; QLineEdit *host,*port,*name,*input; QPushButton *connectButton,*sendButton; QLabel *status; QTextEdit *messages; QListWidget *users;
 };
 #include "qt_client.moc"
